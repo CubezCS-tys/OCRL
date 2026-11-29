@@ -334,11 +334,16 @@ def write_viewer(master: dict, images: list[np.ndarray], path: Path, dpi: int = 
            + ' <label class="follow"><input type="checkbox" id="follow" checked> the two sides scroll together</label></div>') if len(nums) > 1 else ""
     legend = "".join(f'<span><i style="background:{COLORS.get(t, "#6b6b6b")}"></i>{name(t)} · {counts[t]}</span>' for t in used)
     speed = f" Parsed in {seconds:.0f} seconds ({seconds / max(len(images), 1):.1f} a page) on this machine's CPU." if seconds else ""
+    mb = master["made_by"]
+    if mb.get("lines") == "azure":  # lines and text taken from the owner's Azure OCR JSON (doc/azure.py), not read here
+        by = f"<b>Lines and text: Azure's OCR (from the JSON you uploaded)</b>; structure: {html.escape(mb['structure'])}"
+    else:
+        by = f"Text: {html.escape(mb['text'])}. Structure: {html.escape(mb['structure'])}"
     page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{master['id']} · parsed locally</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Naskh+Arabic:wght@500;700&display=swap"><style>{_CSS}{pimg}</style></head><body>
 <header><h1>{master['id']} <span>· whole document, {len(images)} pages · parsed locally</span></h1>
-<div class="by">Text: {html.escape(master['made_by']['text'])}. Structure: {html.escape(master['made_by']['structure'])}{speed}</div>
+<div class="by">{by}{speed}</div>
 <div class="legend">{legend}</div>{nav}</header>
 <main><div class="pane"><p class="cap">The scan, with every block boxed and numbered in reading order</p>{scans}</div>
 <div class="pane"><p class="cap">Parsed document</p><div class="doc">{doc}</div></div></main>

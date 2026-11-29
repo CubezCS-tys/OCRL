@@ -140,7 +140,6 @@ def read_page(ocr: OCR, gray: np.ndarray, number: int) -> PageInfo:
     turned = getattr(doc, "turned", 0)  # the page lay on its side and was read turned upright: so is everything below
     if turned:
         gray = np.ascontiguousarray(np.rot90(gray, turned))
-    rules, frames, _ = _strokes(gray)
     lines, cols, notes = [], [], []
     for ri, (r, res) in enumerate(doc.regions):
         cols.append((r.x0, r.y0, r.x1, r.y1))
@@ -154,13 +153,20 @@ def read_page(ocr: OCR, gray: np.ndarray, number: int) -> PageInfo:
             lines.append(TextLine(number, ri, int(bx[:, 0].min()) + ox, int(bx[:, 1].min()) + oy, int(bx[:, 2].max()) + ox,
                                   int(bx[:, 3].max()) + oy, ln_geo.baseline + oy, ln_geo.scale, ln.text, len(ln.clusters), len(lines),
                                   warnings=list(getattr(ln, "warnings", [])), notes=list(getattr(ln, "notes", []))))
+    return finish_page(gray, number, lines, cols, notes, getattr(doc, "cleaned", None), list(getattr(doc, "warnings", [])), turned)
+
+
+def finish_page(gray: np.ndarray, number: int, lines: list[TextLine], cols: list, notes: list, cleaned=None,
+                warnings: list | None = None, turned: int = 0) -> PageInfo:
+    """A page's read lines with what the rest of the parse needs from its picture: ink, rules, ruled grid, pictures.
+    Used by read_page and by doc/azure.py (lines from Azure's OCR)."""
+    rules, frames, _ = _strokes(gray)
     if lines:
         from ..structure.features import ink_features
         for l, f in zip(lines, ink_features(gray, np.array([[l.x0, l.y0, l.x1, l.y1] for l in lines], np.float32))):
             l.ink = tuple(float(v) for v in f)
     # The reader cleaned this page already and hands on what it painted out: the ruled lines, which are
     # the exact grid of a ruled table. (A reader that does not hand it on: clean again, about 0.7 s.)
-    cleaned = getattr(doc, "cleaned", None)
     if cleaned is None:
         from ..blobs.clean import clean_page
         cleaned = clean_page(gray)
@@ -169,7 +175,7 @@ def read_page(ocr: OCR, gray: np.ndarray, number: int) -> PageInfo:
     lh = float(np.median([l.y1 - l.y0 for l in lines])) if lines else 30.0
     return PageInfo(number, gray.shape[1], gray.shape[0], lines, cols, rules, frames, notes,
                     grid, cleaned.uprights, short_rules(gray, grid, cleaned.uprights, lh, [(l.x0, l.y0, l.x1, l.y1) for l in lines]),
-                    list(getattr(doc, "warnings", [])), list(getattr(cleaned, "pictures", [])), turned,
+                    list(warnings or []), list(getattr(cleaned, "pictures", [])), turned,
                     list(getattr(cleaned, "drawings", [])))
 
 
@@ -310,7 +316,8 @@ def _similar(a: str, b: str) -> float:
 
 
 def parse(ocr: OCR, pages: list[np.ndarray], first: int = 1, typer=None,
-          progress: Callable[[int, int], None] | None = None) -> tuple[list[PageInfo], list[Block]]:
+          progress: Callable[[int, int], None] | None = None,
+          read: Callable[[np.ndarray, int], PageInfo] | None = None) -> tuple[list[PageInfo], list[Block]]:
     """`first` is the page number of the first image, for a document parsed from the middle.
 
     With a `typer` (ocrl.structure.tag.Typer), block cuts and types come from the trained structure
@@ -318,10 +325,13 @@ def parse(ocr: OCR, pages: list[np.ndarray], first: int = 1, typer=None,
 
     `progress`, if given, is called as progress(pages_read, pages_total) after each page is read.
     It only reports; it does not change what is parsed.
+
+    `read`, if given, is called as read(image, page_number) in place of read_page (our line finding and reading):
+    e.g. doc/azure.py's lines from Azure's OCR. Everything after reading is the same.
     """
     infos = []
     for n, g in enumerate(pages, first):
-        infos.append(read_page(ocr, g, n))
+        infos.append(read(g, n) if read is not None else read_page(ocr, g, n))
         if infos[-1].turned and isinstance(pages, list):  # the reader stood the page upright: show it that way too
             g = pages[n - first] = np.ascontiguousarray(np.rot90(g, infos[-1].turned))
         if MARKS:

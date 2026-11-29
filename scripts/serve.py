@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlparse
 import cv2
 import torch
 
+from ocrl.doc import azure
 from ocrl.doc.parse import parse, to_master
 from ocrl.doc.viewer import write_viewer
 from ocrl.pipeline import OCR
@@ -96,11 +97,17 @@ def work(job_id: str) -> None:
                 job.update(state="structure", stage_began=time.time())
 
         typer.open_item = False
-        infos, blocks = parse(ocr, images, first, typer, progress=progress)
+        az = None
+        if job.get("azure"):  # the owner's Azure OCR JSON: its lines and text in place of ours (doc/azure.py)
+            az = azure.load(Path(job["azure"]).read_bytes())
+        infos, blocks = parse(ocr, images, first, typer, progress=progress, read=azure.reader(az) if az else None)
         how = f"OCRL structure model ({' + '.join(Path(t).stem for t in a.typer.split('+'))}) with the list rule, local. Not checked by a person."
         if hasattr(typer, "how"):  # the vision-language typer says what it did, and how many lines fell back
             how = typer.how()
         master = to_master(pdf.stem, infos, blocks, 300, Path(a.reader).parent.name + " line reader", how)
+        if az:
+            master["made_by"].update(lines="azure", text="Azure's OCR (from the JSON you uploaded): its lines, their text and its "
+                                     "reading order within each page; our own line finder and reader were not used")
         secs = time.time() - t
         job.update(state="writing", stage_began=time.time())
         (out / "master.json").write_text(json.dumps(master, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -111,7 +118,8 @@ def work(job_id: str) -> None:
         except OSError:
             pass
         end = time.time()
-        pace.update(draw=job["draw_pace"], read=job["read_pace"], finish=max((end - tw) / n, 0.02))
+        if not az:  # taking Azure's lines is much quicker than reading: not a pace for the next document
+            pace.update(draw=job["draw_pace"], read=job["read_pace"], finish=max((end - tw) / n, 0.02))
         job.update(state="done", seconds=round(end - began), parse_seconds=round(secs), blocks=len(master["blocks"]), ended=end)
         print(f"{job_id} {job['name']}: {n} pages in {end - began:.0f} s (drawing {job['draw_pace']:.2f} s a page, "
               f"reading {job['read_pace']:.2f} s a page)", flush=True)
@@ -138,6 +146,7 @@ def public(job_id: str) -> dict:
     """What the page is told about one job: where it is, and for a waiting one, what is ahead of it."""
     j = jobs[job_id]
     out = {k: v for k, v in j.items() if k != "pdf"}
+    out["azure"] = bool(j.get("azure"))  # whether its lines are Azure's (the page says so), not where the file is
     out.update(id=job_id, now=time.time())
     if j["state"] in ACTIVE:
         out["left"] = round(left(j))
@@ -202,6 +211,11 @@ a { color:var(--accent); }
       <label class="muted">to page <input id="last" type="number" min="1" placeholder="last"></label>
       <button id="go" disabled>Parse it</button>
     </div>
+    <div class="row">
+      <label class="muted">Optional: the document's Azure OCR JSON <input id="azjson" type="file" accept="application/json,.json"></label>
+      <button id="azclear" type="button" hidden>Do not use the JSON</button>
+    </div>
+    <p class="muted" style="font-size:13px" id="aznote">With the JSON, the lines and their text are Azure's, and only the structure (what each line is, blocks, tables, figures, formulas) is ours.</p>
     <p class="muted" style="font-size:13px">At most __MAX__ pages at a time; for a longer PDF, parse it in parts with the page boxes. A page takes about __PACE__ seconds, so __MAX__ pages take about __FULL__ minutes. Documents are parsed one after another.</p>
   </div>
   <div id="jobs" aria-live="polite"></div>
@@ -242,7 +256,7 @@ function rangeNote(j) {
   return `<p class="note">This PDF has ${j.of} pages. Only pages ${j.first} to ${j.last} are parsed now (at most ${j.limit} at a time). `
        + `For the rest, choose the file again and set “from page” to ${next}${to > next ? " and “to page” to " + to : ""}.</p>`;
 }
-const STAGE = { drawing: "Drawing the pages from the PDF", reading: "Finding and reading the lines", structure: "Working out the structure", writing: "Writing the result page" };
+const STAGE = { drawing: "Drawing the pages from the PDF", reading: "Finding and reading the lines", reading_azure: "Taking Azure's lines from the JSON", structure: "Working out the structure", writing: "Writing the result page" };
 
 function card(id) {
   let el = $("job-" + id);
@@ -278,7 +292,7 @@ function render(j) {
   else { pos = `all ${n} pages read`; frac = j.state === "structure" ? 0.97 : 0.99; }
   const how = j.pace_measured ? `at ${j.read_pace.toFixed(1)} s a page, measured on this document` : "a first guess, until the first page is read";
   el.innerHTML = `<div class="top"><b class="big">${name}</b><span class="muted num">${range}</span></div>`
-    + `<span>${STAGE[j.state] || j.state}: <b class="num">${pos}</b></span>`
+    + `<span>${STAGE[j.state + (j.azure && j.state === "reading" ? "_azure" : "")] || j.state}: <b class="num">${pos}</b></span>`
     + `<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(100 * frac)}"><div style="width:${(100 * frac).toFixed(1)}%"></div></div>`
     + `<span class="muted num">${dur(el2)} so far · ${about(j.left)} left (${how})</span>` + rangeNote(j);
 }
@@ -305,18 +319,24 @@ function watch(id) {
   w.timer = setInterval(() => poll(id), 1500); poll(id);
 }
 
+let azfile = null;
+function chooseJson(f) { azfile = f || null; $("azclear").hidden = !azfile; if (!azfile) $("azjson").value = "";
+  $("aznote").innerHTML = azfile ? `<b>Using Azure's lines and text from ${esc(azfile.name)}</b>; only the structure is ours.` : "With the JSON, the lines and their text are Azure's, and only the structure (what each line is, blocks, tables, figures, formulas) is ours."; }
+$("azjson").onchange = e => chooseJson(e.target.files[0]);
+$("azclear").onclick = () => chooseJson(null);
 function choose(f) { if (!f) return; file = f; $("chosen").textContent = f.name + " (" + (f.size / 1048576).toFixed(1) + " MB)"; $("go").disabled = false; }
 $("file").onchange = e => choose(e.target.files[0]);
 const drop = $("drop");
 ["dragenter", "dragover"].forEach(n => drop.addEventListener(n, e => { e.preventDefault(); drop.classList.add("over"); }));
 ["dragleave", "drop"].forEach(n => drop.addEventListener(n, e => { e.preventDefault(); drop.classList.remove("over"); }));
-drop.addEventListener("drop", e => choose(e.dataTransfer.files[0]));
+drop.addEventListener("drop", e => { for (const f of e.dataTransfer.files) (/\.json$/i.test(f.name) ? chooseJson : choose)(f); });
 $("go").onclick = async () => {
   if (!file) return; $("go").disabled = true;
   const tmp = card("sending"); tmp.innerHTML = `<b class="big">Sending ${esc(file.name)} ...</b>`;
   const q = new URLSearchParams({ name: file.name, first: $("first").value || 1, last: $("last").value || 0 });
+  if (azfile) q.set("pdf_size", file.size);  // the body is the PDF and then the JSON
   let r;
-  try { r = await fetch("/upload?" + q, { method: "POST", body: file }); } catch (e) { r = null; }
+  try { r = await fetch("/upload?" + q, { method: "POST", body: azfile ? new Blob([file, azfile]) : file }); } catch (e) { r = null; }
   tmp.remove(); $("go").disabled = false;
   if (!r || !r.ok) {
     let why = r ? await r.text() : "";
@@ -371,7 +391,7 @@ class Handler(BaseHTTPRequestHandler):
             for d in sorted((d for d in UP.iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime, reverse=True):
                 if (d / "view.html").exists():
                     pdf = next(d.glob("*.pdf"), None)
-                    rows.append({"id": d.name, "name": pdf.name if pdf else d.name, "when": time.strftime("%d %b %H:%M", time.localtime((d / "view.html").stat().st_mtime))})
+                    rows.append({"id": d.name, "name": (pdf.name + (" (Azure's lines)" if pdf.with_suffix(".azure.json").exists() else "")) if pdf else d.name, "when": time.strftime("%d %b %H:%M", time.localtime((d / "view.html").stat().st_mtime))})
             return self.send(json.dumps(rows[:30]).encode())
         if path == "/jobs":  # documents still running or waiting, in the order they will be parsed
             ids = sorted((i for i, j in list(jobs.items()) if j["state"] in ACTIVE), key=lambda i: jobs[i]["seq"])
@@ -400,9 +420,20 @@ class Handler(BaseHTTPRequestHandler):
         if u.path != "/upload":
             return self.send(b"not found", "text/plain", 404)
         q = parse_qs(u.query); n = int(self.headers.get("Content-Length") or 0)
-        if not 0 < n <= 200 * 1048576:
+        if not 0 < n <= 400 * 1048576:
             return self.send(b"The file must be a PDF under 200 MB.", "text/plain", 400)
         body = self.rfile.read(n)
+        az_raw = None
+        if q.get("pdf_size"):  # a PDF and then its Azure OCR JSON
+            try:
+                cut = int(q["pdf_size"][0])
+            except ValueError:
+                return self.send(b"The upload was not understood.", "text/plain", 400)
+            if not 0 < cut < len(body):
+                return self.send(b"The upload was not understood.", "text/plain", 400)
+            body, az_raw = body[:cut], body[cut:]
+        if len(body) > 200 * 1048576:
+            return self.send(b"The file must be a PDF under 200 MB.", "text/plain", 400)
         if not body.startswith(b"%PDF"):
             return self.send(b"That file is not a PDF.", "text/plain", 400)
         try:
@@ -423,9 +454,19 @@ class Handler(BaseHTTPRequestHandler):
         last = min(asked_last, want_first + a.max_pages - 1)
         if last < want_first:
             return self.send(b"The last page comes before the first.", "text/plain", 400)
+        az_file = None
+        if az_raw is not None:  # refused here, before anything is queued, if it does not fit the PDF page for page
+            try:
+                why = azure.check(azure.load(az_raw), azure.pdf_sizes(pdf), want_first, last)
+            except ValueError as e:
+                why = str(e)
+            if why:
+                return self.send(why.encode(), "text/plain", 400)
+            az_file = pdf.with_suffix(".azure.json"); az_file.write_bytes(az_raw)
         jobs[job_id] = {"state": "waiting", "seq": next(seq), "name": Path(q.get("name", ["document.pdf"])[0]).name, "pdf": str(pdf),
                         "first": want_first, "last": last, "pages": last - want_first + 1, "of": n_pdf, "limit": a.max_pages,
-                        "cut": last < asked_last, "asked_last": asked_last, "queued": time.time()}
+                        "cut": last < asked_last, "asked_last": asked_last, "queued": time.time(),
+                        "azure": str(az_file) if az_file else ""}
         pending.put(job_id)
         self.send(json.dumps(public(job_id)).encode())
 
