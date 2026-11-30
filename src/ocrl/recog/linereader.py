@@ -411,7 +411,8 @@ class LineReader:
     """Reads one line image (grey, dark ink on light paper) into text."""
 
     def __init__(self, path: str, wpool=(2, 2, 1, 1), invert: bool = True, blank_first: bool = True, late_relu: bool = True,
-                 reverse: bool = False, mirror: bool = True, device: str | None = None, order: str | None = None):
+                 reverse: bool = False, mirror: bool = True, device: str | None = None, order: str | None = None,
+                 lm: str | None = None, beam: int = 0, lm_alpha: float = 0.2, lm_beta: float = 1.6, lm_margin: float = float("inf")):
         ck = torch.load(path, map_location="cpu", weights_only=False)
         m = ck["meta"]
         self.chars, self.H = m["chars"], m["H"]
@@ -429,9 +430,18 @@ class LineReader:
             raise ValueError(f"unknown reading-order rule {self.order!r}")
         base = ck["model"]["cnn.0.0.weight"].shape[0]
         self.net = LineNet(len(self.chars) + 1, m["hid"], m["feat"], base, wpool, late_relu)
+        self.wpool = wpool
         self.net.load_state_dict(ck["model"])
         self.dev = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.net.to(self.dev).eval()
+        # Decoding: greedy (best class per frame) unless `beam` > 0 or a word language model is given (see
+        # ocrl.recog.wordlm: CTC prefix beam search, the model judging Arabic words only). Off by default.
+        self.beam = beam or (16 if lm else 0)
+        self.lm = None
+        if lm:
+            from ocrl.recog.wordlm import WordLM
+            self.lm = WordLM(lm)
+        self.lm_alpha, self.lm_beta, self.lm_margin = lm_alpha, lm_beta, lm_margin
 
     def prepare(self, gray: np.ndarray) -> np.ndarray:
         w = max(int(round(gray.shape[1] * self.H / gray.shape[0])), 8)
@@ -441,7 +451,32 @@ class LineReader:
         return 1 - g if self.invert else g
 
     @torch.no_grad()
+    def frame_logp(self, lines: list[np.ndarray]):
+        """Per line, the reader's log probabilities [T, 1 + len(chars)] over the frames of its own width,
+        batched as `read` batches them. The frames over a shorter line's padding are cut off: greedy reading
+        gives blanks there, but they are not sure blanks, and a search that sums over paths would read letters
+        into them."""
+        out = [None] * len(lines)
+        prep = [self.prepare(g) for g in lines]
+        order = np.argsort([p.shape[1] for p in prep])
+        for i in range(0, len(order), 64):
+            idx = order[i : i + 64]
+            W = max(prep[j].shape[1] for j in idx)
+            x = torch.full((len(idx), 1, self.H, W), 0.0 if self.invert else 1.0)
+            for k, j in enumerate(idx):
+                x[k, 0, :, : prep[j].shape[1]] = torch.from_numpy(prep[j])
+            lp = self.net(x.to(self.dev)).float().cpu().numpy()  # [T, B, C]
+            for k, j in enumerate(idx):
+                w = prep[j].shape[1]
+                for p in self.wpool:
+                    w //= p
+                out[j] = lp[: max(w, 1), k]
+        return out
+
+    @torch.no_grad()
     def read(self, lines: list[np.ndarray]) -> list[str]:
+        if self.beam:
+            return [self.decode(lp) for lp in self.frame_logp(lines)]
         out = [""] * len(lines)
         prep = [self.prepare(g) for g in lines]
         order = np.argsort([p.shape[1] for p in prep])
@@ -457,8 +492,19 @@ class LineReader:
                 keep = seq[np.insert(seq[1:] != seq[:-1], 0, True)]
                 blank = 0 if self.blank_first else len(self.chars)
                 text = "".join(self.chars[c - 1 if self.blank_first else c] for c in keep if c != blank)
-                out[j] = text[::-1] if self.reverse else self.to_reading_order(text) if self.mirror else text
+                out[j] = self._finish(text)
         return out
+
+    def decode(self, lp: np.ndarray) -> str:
+        """One line's frame log probabilities to text by beam search (with the word model if one is loaded)."""
+        from ocrl.recog.wordlm import beam_decode
+        if not self.blank_first:  # the search wants the blank first
+            lp = np.concatenate([lp[:, -1:], lp[:, :-1]], 1)
+        text = beam_decode(lp, self.chars, self.lm, self.lm_alpha, self.lm_beta, self.beam, margin=self.lm_margin)
+        return self._finish(text)
+
+    def _finish(self, text: str) -> str:
+        return text[::-1] if self.reverse else self.to_reading_order(text) if self.mirror else text
 
     def to_reading_order(self, text: str) -> str:
         """The reader's output for one mirrored line, put into reading order by this reader's rule."""

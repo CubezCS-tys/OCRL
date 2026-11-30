@@ -100,6 +100,17 @@ def check(text: str, n_satellites: int) -> list[str]:
     return found
 
 
+def reader_lm_settings() -> dict:
+    """The line reader's word-model decoding, off unless OCRL_READER_LM names a model built by
+    scripts/build_word_lm.py: "PATH" or "PATH:ALPHA:BETA" (see ocrl.recog.wordlm)."""
+    import os
+    spec = os.environ.get("OCRL_READER_LM", "")
+    if not spec:
+        return {}
+    path, *w = spec.split(":")
+    return {"lm": path, **({"lm_alpha": float(w[0]), "lm_beta": float(w[1])} if len(w) >= 2 else {})}
+
+
 class OCR:
     def __init__(self, checkpoint: str, repair: bool = False, margin: float = 3.0, space_ratio: float = 0.5,
                  fusing_rate: float = 0.02, linefinder: str | None = None, line_reader: str | None = None):
@@ -114,7 +125,7 @@ class OCR:
         self.line_reader = None
         if line_reader:
             from .recog.linereader import LineReader
-            self.line_reader = LineReader(line_reader, device=self.dev)
+            self.line_reader = LineReader(line_reader, device=self.dev, **reader_lm_settings())
         self.finder = None
         if linefinder:
             from .blobs.linefinder import LineFinder
