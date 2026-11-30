@@ -16,7 +16,8 @@ from pathlib import Path
 
 import anthropic
 
-PRICE = {"claude-haiku-5-5": (0.10, 0.50)}  # dollars per million tokens in / out, for prompts under 100K tokens
+PRICE = {"claude-haiku-5-5": (0.10, 0.50),  # dollars per million tokens in / out, for prompts under 100K tokens
+         "claude-sonnet-5-5": (2.00, 10.00), "claude-opus-5-5": (4.00, 20.00)}  # standard rates; batch halves all three
 SPEND = Path("out/labeller/claude_spend.jsonl")
 TYPES = ["paragraph", "heading", "list_item", "table", "table_caption", "reference", "footnote", "running_head", "running_foot", "page_number", "noise",
          "title", "section_label", "author", "supervisor", "affiliation", "degree_statement", "standfirst", "abstract", "keywords", "figure",
@@ -47,6 +48,7 @@ ap.add_argument("--model", default="claude-haiku-5-5"); ap.add_argument("--effor
 ap.add_argument("--cap", type=float, default=8.0, help="stop when logged spend for this model reaches this many dollars"); ap.add_argument("--limit", type=int, default=0)
 ap.add_argument("--batch-size", type=int, default=400); ap.add_argument("--est", type=float, default=0.75, help="batch: expected dollars per 1,000 pages, to keep submitted work under the cap")
 ap.add_argument("--retry", action="store_true", help="batch: resubmit, once, pages whose batch was collected but that have no answer")
+ap.add_argument("--max-tokens", type=int, default=16000, help="answer ceiling, thinking included")
 a = ap.parse_args()
 GUIDE = Path("out/labeller/guide.md").read_text(encoding="utf-8")
 
@@ -68,7 +70,7 @@ def params(d: Path) -> dict:
         content.append({"type": "text", "text": f"Image of page {f.stem.split('_')[1]}:"})
         content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.standard_b64encode(f.read_bytes()).decode()}})
     content.append({"type": "text", "text": TASK.replace("__GUIDE__", GUIDE).replace("__LINES__", "\n".join(f"{l['id']} {l['box']} {l['text']}" for l in lines))})
-    return {"model": a.model, "max_tokens": 16000, "messages": [{"role": "user", "content": content}],
+    return {"model": a.model, "max_tokens": a.max_tokens, "messages": [{"role": "user", "content": content}],
             "output_config": {"effort": a.effort, "format": {"type": "json_schema", "schema": SCHEMA}}}
 
 
