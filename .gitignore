@@ -6,3 +6,6 @@ data/
 docs/real_*
 *.pdf
 *:Zone.Identifier
+signals.json
+signals.json:Zone.Identifier
+*:Zone.Identifier
