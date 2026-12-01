@@ -214,16 +214,21 @@ def main():
     ap.add_argument("--typer", default="qwen:http://127.0.0.1:8001+out/structure_v2.pt+out/structure_v3.pt",
                     help="as scripts/gpu/platform.sh passes it; 'out/structure_v2.pt+out/structure_v3.pt' for the laptop pair")
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--shard", default="0/1", help="I/N: this process takes every N-th selected sample from the I-th;"
+                    " records go to <model>.records.sI.jsonl and every records file of the model is read on resume")
+    ap.add_argument("--keys", default="", help="a file of sample keys, one a line: only these")
     ap.add_argument("--reconvert", action="store_true", help="no parsing: redo predictions from the kept master files")
     a = ap.parse_args()
 
     out = Path(a.out)
     tdir = out / a.task
     (tdir / "masters").mkdir(parents=True, exist_ok=True)
-    rec_file = tdir / f"{a.model}.records.jsonl"
+    si, sn = (int(x) for x in a.shard.split("/"))
+    only = set(Path(a.keys).read_text().split()) if a.keys else None
+    rec_file = tdir / (f"{a.model}.records.jsonl" if sn == 1 else f"{a.model}.records.s{si}.jsonl")
     done = {}
-    if rec_file.exists():
-        for line in rec_file.read_text(encoding="utf-8").splitlines():
+    for f in sorted(tdir.glob(f"{a.model}.records*.jsonl")):
+        for line in f.read_text(encoding="utf-8").splitlines():
             r = json.loads(line)
             done[r["key"]] = r
     scale = a.scale or SCALE.get(a.task, "auto")
@@ -239,12 +244,19 @@ def main():
             if a.limit and n >= a.limit:
                 break
             n += 1
+            if (n - 1) % sn != si:
+                continue
+            if only and key not in only:
+                continue
             mfile = tdir / "masters" / (key.replace("/", "__") + ".json")
             if a.reconvert:
                 if not mfile.exists() or key not in done:
                     continue
                 m = json.loads(mfile.read_text(encoding="utf-8"))
-                done[key]["pred"] = predict(a.task, m, done[key]["scale"])
+                try:
+                    done[key]["pred"] = predict(a.task, m, done[key]["scale"])
+                except Exception as e:  # e.g. a page the parser turned: no boxes on the original image
+                    done[key]["pred"], done[key]["error"] = {}, f"{type(e).__name__}: {e}"
                 continue
             if key in done:
                 continue

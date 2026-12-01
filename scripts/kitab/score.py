@@ -254,6 +254,12 @@ def score_layout(res: Path, model: str):
         from torchmetrics.detection.mean_ap import MeanAveragePrecision
         mp = MeanAveragePrecision(box_format="xyxy"); mp.update(P, T); r = mp.compute()
         out["map50"] = float(r["map_50"]); out["map50_95"] = float(r["map"])
+        keep = [i for i, d in enumerate(data) if d["pred"]]  # as theirs: pages with no prediction dropped
+        if len(keep) < len(data):
+            mp = MeanAveragePrecision(box_format="xyxy"); mp.update([P[i] for i in keep], [T[i] for i in keep]); r = mp.compute()
+            out["official_skip_empty"] = {"pages": len(keep), "map50": float(r["map_50"]), "map50_95": float(r["map"]),
+                                          "precision": avg([prf[i]["precision"] for i in keep]), "recall": avg([prf[i]["recall"] for i in keep]),
+                                          "f1": avg([prf[i]["f1"] for i in keep])}
     except ImportError:
         out["map"] = "not computed: needs torchmetrics + pycocotools"
     return out
