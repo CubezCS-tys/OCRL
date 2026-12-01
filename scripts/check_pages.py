@@ -303,7 +303,7 @@ if __name__ == "__main__":
     ap.add_argument("--n", type=int, default=330); ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--what", choices=["json", "pdf"], default="json", help="fetch: Azure's JSON of the candidates, or the PDFs of the chosen pages")
     ap.add_argument("--pages", type=int, default=200); ap.add_argument("--per-kind", type=int, default=10)
-    ap.add_argument("--set", default="check", choices=["check", "unseen", "user"], help="check: the exam (default); unseen: the development set from "
+    ap.add_argument("--set", default="check", choices=["check", "unseen", "user", "recent"], help="check: the exam (default); unseen: the development set from "
                     "unseen journals (110 documents in /home/yassine/data/unseen_docs, fetched elsewhere; select and inputs only); "
                     "user: the owner's own documents in /home/yassine/data/user_docs (whole and inputs only)")
     a = ap.parse_args()
@@ -311,6 +311,8 @@ if __name__ == "__main__":
         PFX, DOCS = "unseen", Path("/home/yassine/data/unseen_docs")
     if a.set == "user":
         PFX, DOCS = "user", Path("/home/yassine/data/user_docs")
+    if a.set == "recent":  # scripts/recent_eval.py writes out/labeller/recent_pages.json; inputs only
+        PFX, DOCS = "recent", Path("/home/yassine/data/recent_docs")
     if a.cmd == "candidates": candidates(a.n)
     elif a.cmd == "fetch": fetch(a.what, a.workers)
     elif a.cmd == "select": select(a.pages, a.per_kind)

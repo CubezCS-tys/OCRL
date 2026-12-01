@@ -79,6 +79,9 @@ SETS = {
     # the owner's own documents (scripts/check_pages.py --set user): every page, labelled by Gemini Argon and Flash; types
     # count where both agree (and against each alone), blocks and order against Argon's. Scored with --score-master.
     "user": {"inputs": "user_inputs", "prefix": "user", "judges": ("argon", "flash"), "block_ref": "argon", "docs": "/home/yassine/data/user_docs"},
+    # recent documents, 2021-2026 (scripts/recent_eval.py; check_pages.py --set recent inputs): first 8 pages of 30 documents,
+    # labelled by Claude agents looking at each page picture (one labeller: its type is the reference). Scored with --score-master.
+    "recent": {"inputs": "recent_inputs", "prefix": "recent", "judges": ("claude",), "block_ref": "claude", "docs": "/home/yassine/data/recent_docs"},
 }
 
 
@@ -130,7 +133,7 @@ def load_reference() -> dict[str, dict]:
             v = Counter(types[w].get(ln["id"]) for w in types)
             top, cnt = (v.most_common(1) or [(None, 0)])[0]  # no labels yet (a run made before labelling, --rescore later): no majority
             votes[ln["id"]] = {w: types[w].get(ln["id"]) for w in types}
-            if top is not None and cnt >= 2:
+            if top is not None and cnt >= min(2, len(JUDGES)):  # one labeller (the recent set): its type is the reference
                 majority[ln["id"]] = top
         refs[page] = {"page": page, "doc": doc, "number": int(n), "kind": kinds.get(page, "?"), "lines": lines,
                       "majority": majority, "votes": votes, "blocks": blocks, "types": types}
